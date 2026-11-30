@@ -5,6 +5,7 @@ from typing import Any
 from src.infrastructure.platform.adapters.onebot import (
     LLOneBotDriver,
     NapCatDriver,
+    NeroNetDriver,
     OneBotDriverFactory,
     SLDriver,
     StandardOneBotDriver,
@@ -62,6 +63,11 @@ def test_driver_factory_detection():
     # 5. 空/None 默认标准驱动
     d5 = OneBotDriverFactory.create_driver_by_app_name(None)
     assert isinstance(d5, StandardOneBotDriver)
+
+    # 6. NeroNet 识别（历史消息只接受 message_id 锚点）
+    d6 = OneBotDriverFactory.create_driver_by_app_name("NeroNet")
+    assert isinstance(d6, NeroNetDriver)
+    assert d6.name == "neronet"
 
 
 def test_driver_factory_detect_driver_with_mock_bot():
@@ -136,6 +142,25 @@ def test_sl_history_pagination_params_and_anchor():
 
     anchor = driver.extract_history_anchor({"message_id": "mid_100", "message_seq": 88})
     assert anchor == "mid_100"
+
+
+def test_neronet_history_pagination_params_and_anchor():
+    driver = NeroNetDriver()
+    params = driver.build_history_params(
+        group_id="123456", count=100, anchor_id=1290786113
+    )
+    # NeroNet 只认 message_id：不能带 message_seq，也不需要 reverseOrder
+    assert params == {"group_id": 123456, "count": 100, "message_id": 1290786113}
+    assert "message_seq" not in params
+    assert "reverseOrder" not in params
+
+    # 返回的历史消息不带 message_seq / real_id，锚点应回落到 message_id
+    assert driver.extract_history_anchor({"message_id": 1290786113}) == 1290786113
+    # 即使客户端收到 message_seq，也必须用 message_id 当锚点（NeroNet 的 seq 不是它的 ID 空间）
+    assert (
+        driver.extract_history_anchor({"message_id": 1290786113, "message_seq": 999})
+        == 1290786113
+    )
 
 
 def test_sl_mute_and_rejection_error_handling():

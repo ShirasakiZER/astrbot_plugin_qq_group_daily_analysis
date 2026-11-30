@@ -13,6 +13,7 @@ from .....shared.type_guards import is_string_mapping
 from .....utils.logger import logger
 from .llbot_driver import LLOneBotDriver
 from .napcat_driver import NapCatDriver
+from .neronet_driver import NeroNetDriver
 from .sl_driver import SLDriver
 from .standard_driver import StandardOneBotDriver
 
@@ -43,6 +44,12 @@ class OneBotDriverFactory:
         if "napcat" in name:
             logger.info("[OneBot] 探测并绑定协议端驱动: NapCat")
             return NapCatDriver()
+
+        # NeroNet 的 get_group_msg_history 只接受 message_id（message_seq 会被忽略），
+        # 与 sl 相同，沿用 message_id 分页。
+        if "neronet" in name:
+            logger.info("[OneBot] 探测并绑定协议端驱动: NeroNet")
+            return NeroNetDriver()
 
         logger.info(
             f"[OneBot] 探测到协议端 app_name='{app_name}'，绑定标准驱动: StandardOneBot"
