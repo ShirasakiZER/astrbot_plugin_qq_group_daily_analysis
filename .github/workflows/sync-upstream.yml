@@ -1,0 +1,30 @@
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: "0 19 * * *"   # 每天 03:00 (Asia/Shanghai)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0          # 需要完整历史，否则合并上游会报 unrelated histories
+      - name: Merge upstream main
+        run: |
+          git config user.name "fork-sync"
+          git config user.email "fork-sync@users.noreply.github.com"
+          git remote add upstream https://github.com/SXP-Simon/astrbot_plugin_qq_group_daily_analysis.git
+          git fetch upstream main
+          if ! git merge --no-edit upstream/main; then
+            echo "::error::上游改动与本地补丁冲突，需要手动解决"
+            git merge --abort || true
+            exit 1
+          fi
+          git push origin main
