@@ -50,6 +50,21 @@ if TYPE_CHECKING:
     )
 
 
+def _history_time_key(message: dict[str, object]) -> float:
+    """提取历史消息的时间戳，用于分页回溯时的稳定排序。
+
+    Args:
+        message: OneBot 协议端返回的单条原始消息。
+
+    Returns:
+        float: 消息时间戳（Unix 秒）；字段缺失或类型异常时返回 0。
+    """
+    value = message.get("time", 0)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return 0.0
+
+
 class OneBotAdapter(
     PlatformAdapter["OneBotClientProtocol"],
     GroupAlbumSupportProtocol,
@@ -169,6 +184,12 @@ class OneBotAdapter(
             # 使用 message_seq 或 message_id 进行分页回溯拉取
             current_anchor_id = before_id
 
+            # 已尝试过的锚点与本页待尝试的候选锚点：个别协议端会把旧消息混进最新一页，
+            # 用这类消息作锚点会反复返回同一页，需要跳过并改试其他候选锚点。
+            tried_anchor_ids: set[str] = set()
+            pending_anchor_ids: list[str] = []
+            last_page_message_count = 0
+
             logger.info(
                 f"OneBot 开始分页回溯消息 (驱动: {driver.name}): 群 {group_id}, "
                 f"起始时间 {datetime.fromtimestamp(start_timestamp).strftime('%Y-%m-%d %H:%M:%S')}, "
@@ -238,24 +259,10 @@ class OneBotAdapter(
                     )
                     break
 
-                # 确定该批次中最旧的消息作为下一次回溯的起点
-                # 不同 OneBot 实现对 reverseOrder 的处理可能导致结果顺序不同（反映在消息时间戳上）
-                # 我们通过比较首尾消息的时间戳，动态识别出本批次中最旧的消息
-                first_msg = messages[0]
-                last_msg = messages[-1]
-                first_time, last_time = (
-                    first_msg.get("time", 0),
-                    last_msg.get("time", 0),
+                # 兼容历史页按正序或逆序返回：整页最早的时间戳用于判断是否已回溯到起始点
+                chunk_earliest_time = min(
+                    _history_time_key(raw_message) for raw_message in messages
                 )
-                if not isinstance(first_time, (int, float)) or not isinstance(
-                    last_time, (int, float)
-                ):
-                    logger.debug("OneBot 历史页时间戳无效，停止回溯")
-                    break
-                # 同时兼容历史页按正序或逆序返回。
-                chunk_earliest_msg = first_msg if first_time <= last_time else last_msg
-
-                chunk_earliest_time = min(first_time, last_time)
 
                 for raw_msg in messages:
                     msg_time = raw_msg.get("time", 0)
@@ -272,23 +279,43 @@ class OneBotAdapter(
                         all_raw_messages.append(raw_msg)
                         seen_raw_ids.add(msg_id)
 
-                # 由当前驱动提取回溯锚点
-                new_anchor_id = driver.extract_history_anchor(chunk_earliest_msg)
+                added_count = len(all_raw_messages) - last_page_message_count
+                last_page_message_count = len(all_raw_messages)
 
-                # 如果消息时间已到达起始点，或者锚点无法继续往前位移，则停止
-                if chunk_earliest_time <= start_timestamp:
-                    logger.debug(
-                        f"OneBot 分页拉取：已到达起始时间 ({start_timestamp})，回溯同步完成。"
-                    )
+                # 本页没有新增消息，说明当前锚点对该协议端无效（例如混入最新一页的旧消息），
+                # 此时保留上一页的候选列表并改试下一个锚点，避免整轮分析只拉到首屏消息。
+                if added_count > 0:
+                    # 如果消息时间已到达起始点，则停止回溯
+                    if chunk_earliest_time <= start_timestamp:
+                        logger.debug(
+                            f"OneBot 分页拉取：已到达起始时间 ({start_timestamp})，回溯同步完成。"
+                        )
+                        break
+
+                    pending_anchor_ids = []
+                    for ordered_msg in sorted(messages, key=_history_time_key):
+                        candidate_anchor = driver.extract_history_anchor(ordered_msg)
+                        if candidate_anchor is None:
+                            continue
+                        candidate_text = str(candidate_anchor)
+                        if not candidate_text or candidate_text in tried_anchor_ids:
+                            continue
+                        pending_anchor_ids.append(candidate_text)
+
+                next_anchor_id: str | None = None
+                while pending_anchor_ids:
+                    candidate_text = pending_anchor_ids.pop(0)
+                    if candidate_text in tried_anchor_ids:
+                        continue
+                    next_anchor_id = candidate_text
                     break
 
-                if current_anchor_id and str(new_anchor_id) == str(current_anchor_id):
-                    logger.debug(
-                        "OneBot 分页拉取：消息锚点未发生有效位移，可能已到达历史尽头。"
-                    )
+                if next_anchor_id is None:
+                    logger.debug("OneBot 分页拉取：没有更多可用的回溯锚点，回溯结束。")
                     break
 
-                current_anchor_id = new_anchor_id
+                tried_anchor_ids.add(next_anchor_id)
+                current_anchor_id = next_anchor_id
                 logger.debug(
                     f"OneBot 分页拉取进度: 已获取 {len(all_raw_messages)} 条基础/有效消息，下一次锚点: {current_anchor_id}"
                 )
