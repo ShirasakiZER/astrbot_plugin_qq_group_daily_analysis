@@ -14,8 +14,8 @@ pages/** text eol=lf
 # 本地字体属于二进制，不能套用 pages 文本产物的换行转换。
 *.woff2 binary
 
-### 模板素材 — 统一由仓库/CDN分发，运行时按需保存到插件data目录
-/assets/                 export-ignore
+### 模板素材 — 运行时需要（ATRI 背景/字体/预览等）；本 fork 从 GitHub 仓库直接安装，
+### 因此不再 export-ignore，让归档带上 assets/。
 
 ### 前端开发源码 — 运行时只需要已编译的 pages/ 单 Bundle 产物
 dashboard/                export-ignore
