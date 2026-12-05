@@ -22,9 +22,17 @@ jobs:
           git config user.email "fork-sync@users.noreply.github.com"
           git remote add upstream https://github.com/SXP-Simon/astrbot_plugin_qq_group_daily_analysis.git
           git fetch upstream main
-          if ! git merge --no-edit upstream/main; then
+          base=$(git rev-parse HEAD)
+          if ! git merge --no-ff --no-edit upstream/main; then
             echo "::error::上游改动与本地补丁冲突，需要手动解决"
             git merge --abort || true
             exit 1
+          fi
+          # GITHUB_TOKEN 没有 workflows 权限，推不了 .github/workflows 的改动。
+          # 上游新增的 workflow（如 pages.yml）本 fork 不需要，恢复合并前的版本再推送。
+          if [ "$(git rev-parse HEAD)" != "$base" ]; then
+            git rm -r --cached .github/workflows >/dev/null
+            git checkout "$base" -- .github/workflows
+            git commit --amend --no-edit
           fi
           git push origin main
