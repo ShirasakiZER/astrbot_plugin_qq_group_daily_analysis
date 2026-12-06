@@ -1,3 +1,10 @@
+> [!IMPORTANT]
+> **本仓库是 fork，不是上游官方版本。** 上游仓库：[SXP-Simon/astrbot_plugin_qq_group_daily_analysis](https://github.com/SXP-Simon/astrbot_plugin_qq_group_daily_analysis)
+>
+> 本仓库在上游基础上包含本地修改（NeroNet 历史消息分页适配、上游更新微信通知工作流等），并通过 `sync-upstream` 工作流每天自动合并上游；合并冲突时以本仓库当前代码为准。
+>
+> 代码与素材仍遵循上游许可（**MIT**，Copyright (c) 2025 Helian Nuits），`LICENSE` 与版权声明保持不变。与本地修改相关的问题请提到本仓库 Issues；上游通用问题请提到上游仓库。
+
 <div align="center">
 
 # 群聊日常分析插件
