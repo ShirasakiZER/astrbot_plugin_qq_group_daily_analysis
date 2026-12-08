@@ -267,3 +267,63 @@ def test_fetch_messages_stops_on_stalled_anchor(monkeypatch):
     assert len(messages) == 1
     assert messages[0].message_id == "701"
 
+
+
+def test_neronet_boundary_ignores_stray_old_message(monkeypatch):
+    """测试 NeroNet 页尾混入时间戳异常的旧消息时，仍按序号边界继续回溯。"""
+    from src.infrastructure.platform.adapters.onebot.neronet_driver import (
+        NeroNetDriver,
+    )
+
+    now = int(datetime.now().timestamp())
+    stray_old = now - 5 * 86400
+    bot = FakeOneBot(
+        [
+            {
+                "messages": [
+                    make_message("902", now - 200, "次新"),
+                    make_message("901", now - 100, "最新"),
+                    # 模拟被转发的旧图：序号在页尾，时间戳却是一周前
+                    make_message("900", stray_old, "补发的旧图"),
+                ]
+            },
+            {
+                "messages": [
+                    make_message("802", now - 3000, "更早2"),
+                    make_message("801", now - 2000, "更早1"),
+                ]
+            },
+        ]
+    )
+    adapter = make_adapter(bot)
+    adapter._driver = NeroNetDriver()
+
+    async def skip_sleep(delay: float):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", skip_sleep)
+    messages = asyncio.run(adapter.fetch_messages("123456", days=1, max_count=4))
+
+    # 旧代码取整页最小时间戳，会把 900 当成边界并在第一页就停止，只能拿到 2 条
+    assert bot.history_call_count == 2
+    assert [message.message_id for message in messages] == ["802", "801", "902", "901"]
+    assert "900" not in [message.message_id for message in messages]
+
+
+def test_driver_boundary_prefers_sequence_order_for_neronet():
+    """测试 NeroNet 驱动按首条（序号升序）选边界，其他驱动按时间戳选边界。"""
+    from src.infrastructure.platform.adapters.onebot.neronet_driver import (
+        NeroNetDriver,
+    )
+    from src.infrastructure.platform.adapters.onebot.standard_driver import (
+        StandardOneBotDriver,
+    )
+
+    page = [
+        {"message_id": "1", "time": 100},
+        {"message_id": "2", "time": 200},
+        {"message_id": "3", "time": 50},
+    ]
+
+    assert NeroNetDriver().select_history_boundary(page) is page[0]
+    assert StandardOneBotDriver().select_history_boundary(page) is page[2]

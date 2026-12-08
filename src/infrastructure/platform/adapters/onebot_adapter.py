@@ -259,10 +259,11 @@ class OneBotAdapter(
                     )
                     break
 
-                # 兼容历史页按正序或逆序返回：整页最早的时间戳用于判断是否已回溯到起始点
-                chunk_earliest_time = min(
-                    _history_time_key(raw_message) for raw_message in messages
-                )
+                # 本页用于判断回溯边界、并作为下一页锚点的消息。不同协议端返回
+                # 顺序不同（NeroNet 按序号升序，个别消息时间戳与序号不一致），
+                # 由驱动决定，不能统一取整页最小时间戳。
+                chunk_earliest_msg = driver.select_history_boundary(messages)
+                chunk_earliest_time = _history_time_key(chunk_earliest_msg)
 
                 for raw_msg in messages:
                     msg_time = raw_msg.get("time", 0)
@@ -293,6 +294,13 @@ class OneBotAdapter(
                         break
 
                     pending_anchor_ids = []
+                    # 驱动选出的边界消息优先作为下一页锚点；时间戳异常的旧消息
+                    # 作为候选兜底，避免它反复返回同一页时卡死。
+                    boundary_anchor = driver.extract_history_anchor(chunk_earliest_msg)
+                    if boundary_anchor is not None:
+                        boundary_text = str(boundary_anchor)
+                        if boundary_text:
+                            pending_anchor_ids.append(boundary_text)
                     for ordered_msg in sorted(messages, key=_history_time_key):
                         candidate_anchor = driver.extract_history_anchor(ordered_msg)
                         if candidate_anchor is None:

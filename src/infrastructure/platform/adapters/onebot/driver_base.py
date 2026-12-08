@@ -20,10 +20,43 @@ if TYPE_CHECKING:
     )
 
 
+def _message_time(message: dict[str, object]) -> float:
+    """提取消息时间戳，字段缺失或类型异常时返回 0。
+
+    Args:
+        message: OneBot 协议端返回的单条原始消息。
+
+    Returns:
+        float: Unix 时间戳（秒）。
+    """
+    value = message.get("time", 0)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return 0.0
+
+
 class OneBotDriver(ABC):
     """OneBot 协议端方言驱动抽象基类。"""
 
     name: str = "base"
+
+    def select_history_boundary(
+        self,
+        messages: list[dict[str, object]],
+    ) -> dict[str, object]:
+        """选取本页中用于判断回溯边界、并作为下一页锚点的消息。
+
+        默认取时间戳最早的一条，兼容按时间正序或逆序返回的协议端。
+        若协议端的返回顺序与时间戳不一致（例如 NeroNet 按序号升序、个别
+        消息时间戳异常），应覆盖此方法，避免分页在第一页提前结束。
+
+        Args:
+            messages: 本批次原始消息（非空）
+
+        Returns:
+            dict[str, object]: 本页最早的一条消息
+        """
+        return min(messages, key=_message_time)
 
     @abstractmethod
     def build_history_params(
