@@ -24,16 +24,31 @@ jobs:
           git fetch upstream main
           base=$(git rev-parse HEAD)
           if ! git merge --no-ff --no-edit upstream/main; then
-            echo "::error::上游改动与本地补丁冲突，需要手动解决"
-            git merge --abort || true
-            exit 1
-          fi
-          # GITHUB_TOKEN 没有 workflows 权限，推不了 .github/workflows 的改动。
-          # 上游新增的 workflow（如 pages.yml）本 fork 不需要，恢复合并前的版本再推送。
-          if [ "$(git rev-parse HEAD)" != "$base" ]; then
-            git rm -r --cached .github/workflows >/dev/null
+            # GITHUB_TOKEN 没有 workflows 权限，本 fork 从不保留上游 workflow 的改动。
+            # 上游修改或删除 workflow（例如 pages.yml）时会产生 modify/delete 冲突，
+            # 这类冲突直接整体保留本 fork 的 .github/workflows；其他路径的冲突仍需人工解决。
+            conflicts=$(git diff --name-only --diff-filter=U)
+            if [ -z "$conflicts" ] || [ -n "$(printf '%s\n' "$conflicts" | grep -v '^\.github/workflows/')" ]; then
+              echo "::error::上游改动与本地补丁冲突，需要手动解决"
+              git merge --abort || true
+              exit 1
+            fi
+            echo "仅 .github/workflows 冲突，保留本 fork 版本："
+            printf '%s\n' "$conflicts"
+            rm -rf .github/workflows
             git checkout "$base" -- .github/workflows
-            git commit --amend --no-edit
+            git add -A .github/workflows
+            git commit --no-edit
+          fi
+          # 上游新增的 workflow（如 pages.yml）本 fork 不需要，且 GITHUB_TOKEN 无权推送
+          # workflow 改动：合并结果里若带入了 workflow 变化，恢复成合并前的版本再推送。
+          if [ "$(git rev-parse HEAD)" != "$base" ]; then
+            rm -rf .github/workflows
+            git checkout "$base" -- .github/workflows
+            git add -A .github/workflows
+            if ! git diff --cached --quiet; then
+              git commit --amend --no-edit
+            fi
           fi
           git push origin main
 
