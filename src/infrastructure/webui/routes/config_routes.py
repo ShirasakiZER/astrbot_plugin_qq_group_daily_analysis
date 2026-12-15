@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from astrbot.api.provider import Provider
 from astrbot.api.star import StarTools
@@ -39,6 +39,10 @@ from ...config.rendering_config import (
     DEFAULT_RENDERING_STRATEGY_PRESETS,
     ScreenshotOptions,
     parse_rendering_strategies,
+)
+from ...drawing.external_drawing_adapter import (
+    ExternalDrawingAdapter,
+    GeneralModelListError,
 )
 from ...reporting.cdn_probe import probe_template_cdn
 from ...reporting.custom_t2i_client import render_custom_t2i, validate_t2i_image
@@ -159,14 +163,32 @@ def _normalize_rendering_config_for_save(new_config: dict[str, object]) -> None:
         rendering_config.pop(legacy_key, None)
 
 
-def _normalize_comic_references_for_save(
-    new_config: dict[str, object], plugin_root: Path
-) -> None:
+def _config_file_directory(folder: str) -> Path:
+    """在宿主分配的插件数据目录内创建配置文件目录。
+
+    Args:
+        folder: 由配置键转换得到的相对目录。
+
+    Returns:
+        上传和迁移共用的文件目录。
+
+    Raises:
+        RuntimeError: 宿主无法提供插件数据目录。
+        OSError: 目录指向插件数据目录外或无法创建。
+    """
+    data_dir = StarTools.get_data_dir(PLUGIN_NAME).resolve()
+    directory = (data_dir / "files" / folder).resolve()
+    if not directory.is_relative_to(data_dir):
+        raise OSError("配置文件目录必须位于插件数据目录内")
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _normalize_comic_references_for_save(new_config: dict[str, object]) -> None:
     """规范化漫画角色及参考图，不遍历或改写其他动态配置节点。
 
     Args:
         new_config: 来自保存请求的配置，原地更新漫画参考图字段。
-        plugin_root: 迁移内嵌参考图时使用的插件代码目录。
 
     Raises:
         ValueError: 内嵌参考图的 Base64 数据无效或为空。
@@ -205,17 +227,8 @@ def _normalize_comic_references_for_save(
                 filename = (
                     f"{int(time.time() * 1000)}_{uuid.uuid4().hex}_migrated_image.png"
                 )
-                for directory in (
-                    Path.cwd()
-                    / "data"
-                    / "plugin_data"
-                    / PLUGIN_NAME
-                    / "files"
-                    / folder,
-                    plugin_root / "files" / folder,
-                ):
-                    directory.mkdir(parents=True, exist_ok=True)
-                    (directory / filename).write_bytes(file_bytes)
+                directory = _config_file_directory(folder)
+                (directory / filename).write_bytes(file_bytes)
                 cleaned.append(f"files/{folder}/{filename}")
             elif item.startswith("files/"):
                 prefix = f"files/{folder}/"
@@ -227,6 +240,13 @@ def _normalize_comic_references_for_save(
             elif item.strip():
                 cleaned.append(item.strip())
         character["reference_images"] = cleaned
+
+
+class ComicModelsResponse(TypedDict):
+    """漫画专用模型查询成功响应，只公开可选标识。"""
+
+    status: Literal["ok"]
+    data: list[str]
 
 
 class HostLlmProviderDTO(TypedDict):
@@ -269,6 +289,28 @@ class ConfigRoutes:
         self.auto_scheduler = auto_scheduler
         self._typst_font_lock = asyncio.Lock()
         self.downloads = downloads or DownloadControl()
+
+    async def api_comic_models(self) -> WebApiResponse:
+        """查询漫画可选的通用生图模型。
+
+        Returns:
+            模型标识列表，服务暂不可用时返回 503。
+        """
+        try:
+            models = await ExternalDrawingAdapter(self.context).list_general_models()
+        except Exception as exc:
+            if isinstance(exc, GeneralModelListError):
+                reason = str(exc)
+            elif isinstance(exc, TimeoutError):
+                reason = "查询超时"
+            else:
+                reason = type(exc).__name__
+            logger.warning(f"[Comic] 读取通用生图模型列表失败：{reason}")
+            return error_response(
+                "无法读取模型列表，请检查通用生图版本和启用状态。", status_code=503
+            )
+        response: ComicModelsResponse = {"status": "ok", "data": models}
+        return json_response(response)
 
     async def api_typst_fonts(self) -> WebApiResponse:
         """读取插件 data 目录中可用的 Typst 字体状态。
@@ -823,9 +865,7 @@ font:20px sans-serif}p{font-size:14px;color:#475569}</style></head>
                 return error_response(str(exc), status_code=400)
 
             try:
-                _normalize_comic_references_for_save(
-                    save_dto["config"], Path(__file__).resolve().parents[4]
-                )
+                _normalize_comic_references_for_save(save_dto["config"])
             except ValueError as exc:
                 return error_response(str(exc), status_code=400)
             updates = save_dto["config"]
@@ -898,29 +938,7 @@ font:20px sans-serif}p{font-size:14px;color:#475569}</style></head>
 
             folder = config_key_to_folder(config_key)
 
-            target_dirs: list[Path] = []
-            try:
-                from astrbot.api.star import StarTools
-
-                data_dir = StarTools.get_data_dir(PLUGIN_NAME)
-                if data_dir:
-                    target_dirs.append(data_dir / "files" / Path(folder))
-            except Exception:
-                pass
-
-            target_dirs.append(
-                Path.cwd()
-                / "data"
-                / "plugin_data"
-                / PLUGIN_NAME
-                / "files"
-                / Path(folder)
-            )
-            plugin_root = Path(__file__).resolve().parents[4]
-            target_dirs.append(plugin_root / "files" / Path(folder))
-
-            for d in target_dirs:
-                d.mkdir(parents=True, exist_ok=True)
+            directory = _config_file_directory(folder)
 
             saved_paths: list[str] = []
 
@@ -963,9 +981,10 @@ font:20px sans-serif}p{font-size:14px;color:#475569}</style></head>
                                     file_bytes = None
                                 if not isinstance(file_bytes, bytes) or not file_bytes:
                                     continue
-                                for d in target_dirs:
-                                    (d / final_name).write_bytes(file_bytes)
+                                (directory / final_name).write_bytes(file_bytes)
                                 saved_paths.append(f"files/{folder}/{final_name}")
+                except OSError:
+                    raise
                 except Exception:
                     pass
 
@@ -991,8 +1010,7 @@ font:20px sans-serif}p{font-size:14px;color:#475569}</style></head>
                         )
                     ts = int(time.time() * 1000)
                     final_name = f"{ts}_{uuid.uuid4().hex}_{clean_name}"
-                    for d in target_dirs:
-                        (d / final_name).write_bytes(file_bytes)
+                    (directory / final_name).write_bytes(file_bytes)
                     saved_paths.append(f"files/{folder}/{final_name}")
 
             if not saved_paths:
@@ -1038,8 +1056,6 @@ font:20px sans-serif}p{font-size:14px;color:#475569}</style></head>
 
             search_roots: list[Path] = []
             try:
-                from astrbot.api.star import StarTools
-
                 data_dir = StarTools.get_data_dir(PLUGIN_NAME)
                 if data_dir:
                     search_roots.append(data_dir)
